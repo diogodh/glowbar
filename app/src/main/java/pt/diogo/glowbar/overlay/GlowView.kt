@@ -10,16 +10,18 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
+import android.os.Build
 import android.os.SystemClock
 import android.view.View
-import android.view.animation.LinearInterpolator
+import android.view.ViewGroup
 import pt.diogo.glowbar.AnimMode
 import pt.diogo.glowbar.AnimSpeed
 import pt.diogo.glowbar.GlowSettings
 import pt.diogo.glowbar.Position
-import pt.diogo.glowbar.SettingsRepository
 import pt.diogo.glowbar.Shape
 import kotlin.math.PI
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -31,25 +33,53 @@ import kotlin.math.sin
  *  - indicador de bateria (vermelho a avançar; verde a carregar)
  *  - modo progresso (notificações com progress)
  *  - flash em novas notificações
+ *
+ * Esta vista ocupa a janela toda, porque é nas coordenadas dela que o Android
+ * indica o cutout, mas o desenho é feito numa vista filha com o tamanho
+ * estritamente necessário. O halo obriga a render por software, cujo custo é
+ * proporcional à área.
  */
-class GlowView(context: Context) : View(context) {
+class GlowView(context: Context) : ViewGroup(context) {
 
-    var settings: GlowSettings = SettingsRepository(context).load()
+    private inner class CanvasView(context: Context) : View(context) {
+        override fun onDraw(canvas: Canvas) {
+            // As contas são feitas nas coordenadas da janela.
+            canvas.translate(-left.toFloat(), -top.toFloat())
+            drawGlow(canvas)
+        }
+    }
+
+    private val canvasView = CanvasView(context).also { addView(it) }
+
+    var settings: GlowSettings = GlowSettings()
         private set
 
     var batteryLevel: Float = 1f
-        set(v) { field = v; invalidate() }
+        set(v) {
+            if (field == v) return
+            field = v
+            onBatteryChanged()
+        }
     var charging: Boolean = false
-        set(v) { field = v; invalidate() }
+        set(v) {
+            if (field == v) return
+            field = v
+            onBatteryChanged()
+        }
     var progress: Float? = null
         set(v) {
             field = v
             updateLayerType()
             syncAnimator()
-            invalidate()
+            redraw()
         }
     var cutoutRect: RectF? = null
-        set(v) { field = v; invalidate() }
+        set(v) {
+            if (field == v) return
+            field = v
+            requestLayout()
+            redraw()
+        }
 
     /** Cores das apps com aviso por resolver. Vazio = sem pendências. */
     var pendingColors: List<Int?> = emptyList()
@@ -57,7 +87,7 @@ class GlowView(context: Context) : View(context) {
             field = v
             updateLayerType()
             syncAnimator()
-            invalidate()
+            redraw()
         }
 
     private var flashStart = 0L
@@ -121,14 +151,32 @@ class GlowView(context: Context) : View(context) {
         return created
     }
 
-    private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-        repeatCount = ValueAnimator.INFINITE
-        interpolator = LinearInterpolator()
-        duration = 4000L
-        addUpdateListener {
-            phase = it.animatedValue as Float
-            invalidate()
+    // Relógio da animação. Um ValueAnimator redesenha à taxa do ecrã (até
+    // 120 Hz); num movimento tão lento, ~30 fps chegam e gastam bastante menos.
+    private var cycleMs = 4000L
+    private var ticking = false
+    private var tickStart = 0L
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (!ticking) return
+            syncAnimator()
+            if (!ticking) return
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                val elapsed = SystemClock.uptimeMillis() - tickStart
+                phase = (elapsed % cycleMs).toFloat() / cycleMs
+            }
+            redraw()
+            postOnAnimationDelayed(this, FRAME_MS)
         }
+    }
+
+    private fun redraw() = canvasView.invalidate()
+
+    private fun onBatteryChanged() {
+        if (!settings.batteryIndicator) return
+        syncAnimator()
+        redraw()
     }
 
     /** Falso quando o dono do overlay sabe que nada está visível (ecrã apagado). */
@@ -141,28 +189,55 @@ class GlowView(context: Context) : View(context) {
      * sem pendências, um único desenho chega — e o processo fica ocioso.
      */
     private fun needsAnimation(): Boolean {
-        if (!screenOn) return false
+        if (!isAttachedToWindow || !screenOn) return false
         if (visibility != VISIBLE) return false
         if (flashLevel() > 0f) return true
+        // Animações desligadas no Android: só o flash precisa de redesenhar,
+        // para conseguir apagar-se.
+        if (!ValueAnimator.areAnimatorsEnabled()) return false
         if (pendingColors.isNotEmpty()) return true
         // Em repouso apagado a barra é cinzenta e imóvel: só Pulse (alpha) e
         // Breathe (espessura) continuam a produzir movimento visível.
         if (idleDimmed()) {
-            return settings.animMode == AnimMode.PULSE ||
-                settings.animMode == AnimMode.BREATHE
+            return settings.idleAlphaPct > 0 &&
+                (settings.animMode == AnimMode.PULSE || settings.animMode == AnimMode.BREATHE)
         }
+        // O Flow só move o gradiente: com cor fixa não há nada para animar.
+        if (settings.animMode == AnimMode.FLOW && batterySolidColor() != null) return false
         return settings.animMode != AnimMode.NONE
     }
 
     private fun syncAnimator() {
-        val shouldRun = needsAnimation()
-        if (shouldRun && !animator.isStarted) {
-            animator.start()
-        } else if (!shouldRun && animator.isStarted) {
-            animator.cancel()
-            phase = 0f
-            invalidate()
+        // O flash termina sozinho passados FLASH_MS.
+        if (flashStart != 0L && flashLevel() <= 0f) {
+            flashStart = 0L
+            updateLayerType()
+            redraw()
         }
+
+        val shouldRun = needsAnimation()
+        if (shouldRun && !ticking) {
+            ticking = true
+            tickStart = SystemClock.uptimeMillis()
+            postOnAnimation(ticker)
+        } else if (!shouldRun && ticking) {
+            stopTicker()
+            redraw()
+        }
+    }
+
+    private fun stopTicker() {
+        ticking = false
+        removeCallbacks(ticker)
+        phase = 0f
+    }
+
+    /** Cor fixa imposta pelo indicador de bateria, ou null se vale o gradiente. */
+    private fun batterySolidColor(): Int? = when {
+        !settings.batteryIndicator || progress != null -> null
+        charging -> GREEN
+        batteryLevel <= 0.15f -> RED
+        else -> null
     }
 
     /** Chamado pelo controlador quando o ecrã liga/desliga. */
@@ -185,6 +260,8 @@ class GlowView(context: Context) : View(context) {
         val RED = 0xFFEA4335.toInt()
         const val PAD_DP = 20
         const val FLASH_MS = 650L
+        /** Um pouco abaixo de 1/30 s: o callback espera sempre pelo vsync seguinte. */
+        private const val FRAME_MS = 28L
     }
 
     init {
@@ -200,19 +277,23 @@ class GlowView(context: Context) : View(context) {
         val needsSoftware = !(settings.idleDim && settings.idleAlphaPct <= 60 &&
             pendingColors.isEmpty() && progress == null && flashLevel() <= 0f)
         val wanted = if (needsSoftware) LAYER_TYPE_SOFTWARE else LAYER_TYPE_HARDWARE
-        if (layerType != wanted) setLayerType(wanted, null)
+        if (canvasView.layerType != wanted) canvasView.setLayerType(wanted, null)
     }
 
     fun applySettings(s: GlowSettings) {
         settings = s
-        animator.duration = when (s.animSpeed) {
+        val base = when (s.animSpeed) {
             AnimSpeed.SLOW -> 8000L
             AnimSpeed.MEDIUM -> 4000L
             AnimSpeed.FAST -> 2000L
         }
+        // Respeita a velocidade de animação definida nas opções do Android.
+        val scale = if (Build.VERSION.SDK_INT >= 33) ValueAnimator.getDurationScale() else 1f
+        cycleMs = (base * scale).toLong().coerceAtLeast(1L)
         updateLayerType()
         syncAnimator()
-        invalidate()
+        requestLayout()
+        redraw()
     }
 
     /** color = null usa o gradiente normal; apps privadas podem ter cor própria. */
@@ -221,7 +302,7 @@ class GlowView(context: Context) : View(context) {
         flashStart = SystemClock.uptimeMillis()
         updateLayerType()
         syncAnimator()
-        postInvalidateOnAnimation()
+        redraw()
     }
 
     override fun onAttachedToWindow() {
@@ -230,7 +311,7 @@ class GlowView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
-        animator.cancel()
+        stopTicker()
         super.onDetachedFromWindow()
     }
 
@@ -262,17 +343,47 @@ class GlowView(context: Context) : View(context) {
         return if (elapsed >= FLASH_MS) 0f else 1f - elapsed.toFloat() / FLASH_MS
     }
 
-    override fun onDraw(canvas: Canvas) {
-        if (settings.shape == Shape.BAR) drawBar(canvas) else drawRing(canvas)
-
-        // O flash termina sozinho passados FLASH_MS. Quando isso acontece e
-        // nada mais precisa de animação, o animador para e o processo fica
-        // ocioso em vez de continuar a redesenhar 60 vezes por segundo.
-        if (flashStart != 0L && flashLevel() <= 0f) {
-            flashStart = 0L
-            updateLayerType()
-            syncAnimator()
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val w = r - l
+        val h = b - t
+        if (settings.shape == Shape.BAR) {
+            canvasView.layout(0, 0, w, h)
+            return
         }
+
+        val area = ringArea()
+        val left = floor(area.left).toInt().coerceIn(0, w)
+        val top = floor(area.top).toInt().coerceIn(0, h)
+        val right = ceil(area.right).toInt().coerceIn(left, w)
+        val bottom = ceil(area.bottom).toInt().coerceIn(top, h)
+        canvasView.layout(left, top, right, bottom)
+    }
+
+    /** Posição do cutout; se o sistema não a reportar, um círculo ao centro/topo. */
+    private fun ringBase(): RectF = cutoutRect ?: RectF(
+        width / 2f - dp(22f), dp(18f),
+        width / 2f + dp(22f), dp(18f) + dp(44f)
+    )
+
+    /** Área máxima que o anel pode ocupar em qualquer animação, halo incluído. */
+    private fun ringArea(): RectF {
+        val s = settings
+        val base = ringBase()
+        val cx = base.centerX() + dp(s.cutoutOffsetXDp)
+        val cy = base.centerY() + dp(s.cutoutOffsetYDp)
+        // 1,45 é o pico da espessura no modo Breathe.
+        val stroke = dp(s.strokeDp) * if (s.animMode == AnimMode.BREATHE) 1.45f else 1f
+        val radius = minOf(base.width(), base.height()) / 2f + stroke / 2f + dp(2f)
+        val blur = maxOf(stroke * 1.8f, stroke * 1.4f + dp(4f))
+        // O desfoque espalha-se para lá do raio nominal; 2x cobre-o com folga.
+        val extra = stroke / 2f + dp(2f) + blur * 2f
+        val rx = radius * s.hScale + extra
+        val ry = radius * s.vScale + extra
+        return RectF(cx - rx, cy - ry, cx + rx, cy + ry)
+    }
+
+    private fun drawGlow(canvas: Canvas) {
+        if (settings.shape == Shape.BAR) drawBar(canvas) else drawRing(canvas)
     }
 
     // ------------------------------------------------------------------ BARRA
@@ -310,9 +421,9 @@ class GlowView(context: Context) : View(context) {
         // Escolha do shader/cor base
         var solidColor: Int? = null
         var gradient: Shader? = null
+        val fixedColor = batterySolidColor()
         when {
-            batteryMode && charging -> solidColor = GREEN
-            batteryMode && batteryLevel <= 0.15f -> solidColor = RED
+            fixedColor != null -> solidColor = fixedColor
             else -> {
                 val g = barGradient(len, horizontal)
                 val shift = if (s.animMode == AnimMode.FLOW) phase * len else 0f
@@ -471,11 +582,7 @@ class GlowView(context: Context) : View(context) {
     private fun drawRing(canvas: Canvas) {
         val s = settings
 
-        // Se o sistema não reportar o cutout, usa um círculo por defeito ao centro/topo
-        val base = cutoutRect ?: RectF(
-            width / 2f - dp(22f), dp(18f),
-            width / 2f + dp(22f), dp(18f) + dp(44f)
-        )
+        val base = ringBase()
 
         val cx = base.centerX() + dp(s.cutoutOffsetXDp)
         val cy = base.centerY() + dp(s.cutoutOffsetYDp)
@@ -506,9 +613,9 @@ class GlowView(context: Context) : View(context) {
 
         var solidColor: Int? = null
         var gradient: Shader? = null
+        val fixedColor = batterySolidColor()
         when {
-            batteryMode && charging -> solidColor = GREEN
-            batteryMode && batteryLevel <= 0.15f -> solidColor = RED
+            fixedColor != null -> solidColor = fixedColor
             else -> {
                 val g = ringGradient(cx, cy)
                 shaderMatrix.reset()

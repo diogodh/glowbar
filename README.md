@@ -1,4 +1,4 @@
-# Glowbar 1.2.0 (clone pessoal)
+# Glowbar 1.2.2 (clone pessoal)
 
 Overlay luminoso persistente para Android — barra numa margem do ecrã ou anel
 em redor da câmara frontal — com animações Flow/Pulse/Breathe, indicador de
@@ -11,7 +11,7 @@ Tudo desbloqueado, sem versão Premium.
 1. Cria um repositório no GitHub e envia o conteúdo desta pasta `Glowbar`.
 2. Abre **Actions → Build Glowbar APK → Run workflow**.
 3. Quando terminar, abre a execução e descarrega o artefacto
-   **Glowbar-1.2.0-debug**.
+   **Glowbar-debug-apk**.
 4. Dentro do artefacto está `app-debug.apk`, pronto para instalar.
 
 O workflow instala JDK 17, Android SDK 35 e Gradle 8.7, executa `lintDebug`,
@@ -198,8 +198,6 @@ nesse estado a app praticamente não usa CPU até chegar uma notificação.
   (API 30+); nalguns launchers/jogos o comportamento pode variar.
 - **Deteção do cutout** usa o primeiro `boundingRect` do DisplayCutout; ajusta com
   as escalas/offsets se o anel não ficar perfeito no teu modelo.
-- O animador corre continuamente enquanto a barra está visível; para poupar bateria
-  com o modo "Nenhuma", uma otimização futura seria pausar o ValueAnimator.
 - Em alguns OEM (Xiaomi/Huawei), o autostart após reboot pode exigir permitir
   "arranque automático" nas definições do sistema.
 

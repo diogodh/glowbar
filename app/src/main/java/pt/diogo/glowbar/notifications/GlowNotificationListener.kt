@@ -54,8 +54,13 @@ class GlowNotificationListener : NotificationListenerService() {
         if (max > 0 && !indeterminate) {
             val prog = extras.getInt(Notification.EXTRA_PROGRESS, 0).toFloat() / max
             glow.onNotificationEvent(sbn.key, prog.coerceIn(0f, 1f))
-        } else if (!sbn.isOngoing && !isGroupSummary) {
-            glow.onNotificationEvent(sbn.key, null)
+        } else {
+            // Muitas apps terminam substituindo a notificação de progresso por
+            // uma normal ("Concluído"), sem nunca chegarem aos 100%.
+            if (!indeterminate) glow.onNotificationGone(sbn.key)
+            if (!sbn.isOngoing && !isGroupSummary) {
+                glow.onNotificationEvent(sbn.key, null)
+            }
         }
     }
 

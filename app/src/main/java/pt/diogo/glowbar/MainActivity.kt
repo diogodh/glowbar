@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
 
         // A Glowbar não deve aparecer por cima da própria interface
         // de definições da Glowbar.
-        GlowController.active?.hideTemporarily(true)
+        GlowController.active?.setHiddenBySettings(true)
 
         resumeVersion.intValue++
     }
@@ -135,7 +135,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
 
         // Quando saímos das definições, volta a mostrar a Glowbar.
-        GlowController.active?.hideTemporarily(false)
+        GlowController.active?.setHiddenBySettings(false)
     }
 
     private fun reconcileRunningMode() {
