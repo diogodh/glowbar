@@ -30,6 +30,10 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # Por omissão instala "tools", um pacote que a Google já retirou.
+          # Os pacotes necessários são instalados no passo seguinte.
+          packages: ''
 
       - name: Accept Android SDK licences
         shell: bash
