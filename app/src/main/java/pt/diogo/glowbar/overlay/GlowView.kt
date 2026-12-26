@@ -90,6 +90,16 @@ class GlowView(context: Context) : ViewGroup(context) {
             redraw()
         }
 
+    /** Ignora o repouso apagado, para se ver o tamanho e a posição a ajustar. */
+    var showFullLook = false
+        set(v) {
+            if (field == v) return
+            field = v
+            updateLayerType()
+            syncAnimator()
+            redraw()
+        }
+
     private var flashStart = 0L
     private var flashColor: Int? = null
     private var phase = 0f
@@ -274,7 +284,7 @@ class GlowView(context: Context) : ViewGroup(context) {
      * nenhum, por isso nesse caso usa-se hardware.
      */
     private fun updateLayerType() {
-        val needsSoftware = !(settings.idleDim && settings.idleAlphaPct <= 60 &&
+        val needsSoftware = !(settings.idleDim && !showFullLook && settings.idleAlphaPct <= 60 &&
             pendingColors.isEmpty() && progress == null && flashLevel() <= 0f)
         val wanted = if (needsSoftware) LAYER_TYPE_SOFTWARE else LAYER_TYPE_HARDWARE
         if (canvasView.layerType != wanted) canvasView.setLayerType(wanted, null)
@@ -328,7 +338,7 @@ class GlowView(context: Context) : ViewGroup(context) {
 
     /** Em repouso (sem pendências nem progresso) a barra pode ficar quase apagada. */
     private fun idleDimmed(): Boolean =
-        settings.idleDim && pendingColors.isEmpty() && progress == null
+        settings.idleDim && !showFullLook && pendingColors.isEmpty() && progress == null
 
     private fun idleAlpha(): Int =
         (255 * (settings.idleAlphaPct.coerceIn(0, 100) / 100f)).toInt()

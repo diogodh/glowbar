@@ -64,7 +64,8 @@ class GlowController(
         private const val USAGE_QUERY_OVERLAP_MS = 5000L
         /** Margem para o ecrã ligar depois de o termos acordado. */
         private const val WAKE_GRACE_MS = 3000L
-        private const val PREVIEW_MS = GlowView.FLASH_MS + 150L
+        private const val FLASH_PREVIEW_MS = GlowView.FLASH_MS + 150L
+        private const val LOOK_PREVIEW_MS = 3000L
 
         /** Controlador ativo, seja qual for o serviço que o hospeda. */
         @Volatile
@@ -112,7 +113,7 @@ class GlowController(
     /** Escondida porque as definições da Glowbar estão abertas. */
     private var hiddenBySettings = false
 
-    /** Durante o "Testar" a barra aparece por instantes, mesmo escondida. */
+    /** Ao testar ou ajustar, a barra aparece por instantes, mesmo escondida. */
     private var previewing = false
     private var hiddenFullscreen = false
     private var receiverRegistered = false
@@ -418,6 +419,8 @@ class GlowController(
 
         val oldView = glowView
         val newView = GlowView(context).apply {
+            showFullLook = previewing && oldView?.showFullLook == true
+            cutoutRect = detectedCutoutRect
             applySettings(newSettings)
             progress = progressMap.values.lastOrNull()
         }
@@ -602,7 +605,32 @@ class GlowController(
 
     private val endPreview = Runnable {
         previewing = false
+        glowView?.showFullLook = false
         updateVisibility()
+    }
+
+    private fun showPreview(durationMs: Long) {
+        previewing = true
+        updateVisibility()
+        mainHandler.removeCallbacks(endPreview)
+        mainHandler.postDelayed(endPreview, durationMs)
+    }
+
+    /**
+     * Mostra por instantes o aspeto de [s] na barra verdadeira, sem gravar nada.
+     *
+     * Em repouso apagado a barra quase não se vê, por isso aparece com cor, a não
+     * ser que [showIdle] indique que é o próprio repouso que está a ser ajustado.
+     */
+    fun previewSettings(s: GlowSettings, showIdle: Boolean) {
+        mainHandler.post {
+            val view = glowView ?: return@post
+            view.showFullLook = !showIdle
+            view.applySettings(s)
+            runCatching { wm.updateViewLayout(view, buildVisualParams(s)) }
+                .onFailure { Log.w(TAG, "Não foi possível pré-visualizar", it) }
+            showPreview(LOOK_PREVIEW_MS)
+        }
     }
 
     /**
@@ -612,11 +640,8 @@ class GlowController(
      */
     fun previewNotification(color: Int?) {
         mainHandler.post {
-            previewing = true
-            updateVisibility()
+            showPreview(FLASH_PREVIEW_MS)
             glowView?.flash(color)
-            mainHandler.removeCallbacks(endPreview)
-            mainHandler.postDelayed(endPreview, PREVIEW_MS)
         }
     }
 

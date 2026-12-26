@@ -1,4 +1,4 @@
-# Glowbar 1.2.3 (clone pessoal)
+# Glowbar 1.2.4 (clone pessoal)
 
 Overlay luminoso persistente para Android — barra numa margem do ecrã ou anel
 em redor da câmara frontal — com animações Flow/Pulse/Breathe, indicador de
