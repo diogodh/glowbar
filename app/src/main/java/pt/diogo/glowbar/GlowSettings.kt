@@ -52,7 +52,19 @@ data class GlowSettings(
 
     // Modo sem notificações (serviço de acessibilidade)
     val accessibilityMode: Boolean = false
-)
+) {
+    /** Verdadeiro se a diferença para [other] se nota no aspeto da barra. */
+    fun changesLookOf(other: GlowSettings): Boolean = look() != other.look()
+
+    fun changesIdleOf(other: GlowSettings): Boolean =
+        idleDim != other.idleDim || idleAlphaPct != other.idleAlphaPct
+
+    private fun look() = listOf(
+        shape, position, widthDp, thicknessDp, offsetAlongDp, offsetFromEdgeDp,
+        strokeDp, hScale, vScale, cutoutOffsetXDp, cutoutOffsetYDp,
+        animMode, animSpeed, batteryIndicator, idleDim, idleAlphaPct
+    )
+}
 
 /**
  * Persistência em SharedPreferences.

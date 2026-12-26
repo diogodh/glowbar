@@ -1,6 +1,7 @@
 package pt.diogo.glowbar.overlay
 
 import android.app.AppOpsManager
+import android.app.KeyguardManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
@@ -58,7 +59,13 @@ class GlowController(
     companion object {
         private const val TAG = "GlowController"
         private const val USAGE_POLL_MS = 1500L
-        private const val USAGE_QUERY_OVERLAP_MS = 1000L
+        /** Sem acesso ao histórico de utilização, só se verifica se já foi concedido. */
+        private const val USAGE_ACCESS_CHECK_MS = 10_000L
+        private const val USAGE_QUERY_OVERLAP_MS = 5000L
+        /** Margem para o ecrã ligar depois de o termos acordado. */
+        private const val WAKE_GRACE_MS = 3000L
+        private const val FLASH_PREVIEW_MS = GlowView.FLASH_MS + 150L
+        private const val LOOK_PREVIEW_MS = 3000L
 
         /** Controlador ativo, seja qual for o serviço que o hospeda. */
         @Volatile
@@ -88,6 +95,7 @@ class GlowController(
     @Volatile
     private var screenOn = true
 
+    /** App em 1.º plano reportada pelo serviço de acessibilidade. */
     @Volatile
     private var currentForegroundPackage: String? = null
 
@@ -99,7 +107,14 @@ class GlowController(
     /** Quando o dono é o serviço de acessibilidade, ele próprio reporta a app em 1.º plano. */
     var foregroundFromAccessibility = false
 
+    /** Escondida pelo utilizador, através da notificação. */
     private var hiddenTemp = false
+
+    /** Escondida porque as definições da Glowbar estão abertas. */
+    private var hiddenBySettings = false
+
+    /** Ao testar ou ajustar, a barra aparece por instantes, mesmo escondida. */
+    private var previewing = false
     private var hiddenFullscreen = false
     private var receiverRegistered = false
 
@@ -122,6 +137,13 @@ class GlowController(
     )
 
     private val timeoutStates = mutableMapOf<String, TimeoutState>()
+
+    /**
+     * Instante em que fomos nós a acordar o ecrã; 0 se não fomos. Enquanto o
+     * utilizador não desbloquear nem voltar a ligar o ecrã, não há garantia de
+     * que tenha visto o aviso, por isso a contagem não avança.
+     */
+    private var wokenByAlertAt = 0L
     private var pendingLoaded = false
     private var pollScheduled = false
     private var lastUsageQueryAt = 0L
@@ -136,14 +158,28 @@ class GlowController(
             when (i.action) {
                 Intent.ACTION_SCREEN_ON -> {
                     screenOn = true
+                    if (wokenByAlertAt > 0L &&
+                        SystemClock.elapsedRealtime() - wokenByAlertAt > WAKE_GRACE_MS
+                    ) {
+                        wokenByAlertAt = 0L
+                    }
                     glowView?.setScreenOn(true)
                     resumePendingTimeouts()
+                    startPolling()
                     updateTouchOverlay()
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    if (wokenByAlertAt > 0L) {
+                        wokenByAlertAt = 0L
+                        resumePendingTimeouts()
+                    }
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     screenOn = false
+                    wokenByAlertAt = 0L
                     glowView?.setScreenOn(false)
                     pausePendingTimeouts()
+                    stopPolling()
                     updateTouchOverlay()
                 }
             }
@@ -181,6 +217,7 @@ class GlowController(
                     IntentFilter().apply {
                         addAction(Intent.ACTION_SCREEN_ON)
                         addAction(Intent.ACTION_SCREEN_OFF)
+                        addAction(Intent.ACTION_USER_PRESENT)
                     },
                     ContextCompat.RECEIVER_NOT_EXPORTED
                 )
@@ -196,6 +233,9 @@ class GlowController(
         pendingTimeouts.clear()
         timeoutStates.clear()
         pollScheduled = false
+        previewing = false
+        hiddenBySettings = false
+        wokenByAlertAt = 0L
 
         removeTouchOverlay()
 
@@ -227,6 +267,16 @@ class GlowController(
     }
 
     fun isHiddenTemporarily() = hiddenTemp
+
+    /**
+     * Esconde a barra enquanto as definições da Glowbar estão abertas. É
+     * independente do "Esconder" da notificação, para que sair das definições
+     * não anule a escolha do utilizador nem deixe a notificação com o texto errado.
+     */
+    fun setHiddenBySettings(hidden: Boolean) {
+        hiddenBySettings = hidden
+        updateVisibility()
+    }
 
     /**
      * Aceita apenas retângulos compatíveis com um punch-hole físico. Os limites
@@ -365,9 +415,12 @@ class GlowController(
         }
 
         syncPendingWithSettings(newSettings)
+        if (!newSettings.notificationProgress) progressMap.clear()
 
         val oldView = glowView
         val newView = GlowView(context).apply {
+            showFullLook = previewing && oldView?.showFullLook == true
+            cutoutRect = detectedCutoutRect
             applySettings(newSettings)
             progress = progressMap.values.lastOrNull()
         }
@@ -427,7 +480,7 @@ class GlowController(
         updateVisibility()
         refreshBatteryState()
 
-        if (pending.isNotEmpty() && !foregroundFromAccessibility) startPolling()
+        startPolling()
     }
 
     private fun refreshBatteryState() {
@@ -502,7 +555,11 @@ class GlowController(
 
     private fun updateVisibility() {
         glowView?.visibility =
-            if (hiddenTemp || hiddenFullscreen) View.GONE else View.VISIBLE
+            if (previewing || !(hiddenTemp || hiddenBySettings || hiddenFullscreen)) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
         updateTouchOverlay()
     }
 
@@ -517,7 +574,8 @@ class GlowController(
         val view = glowView ?: return false
         if (active !== this || !s.enabled) return false
         if (s.pendingUntilOpened) return true
-        return screenOn && !hiddenTemp && !hiddenFullscreen && view.visibility == View.VISIBLE
+        return screenOn && !hiddenTemp && !hiddenBySettings && !hiddenFullscreen &&
+            view.visibility == View.VISIBLE
     }
 
     // -------------------------------------------------------------- pendências
@@ -539,14 +597,52 @@ class GlowController(
 
     fun onNotificationGone(key: String) {
         mainHandler.post {
-            progressMap.remove(key)
-            glowView?.progress = progressMap.values.lastOrNull()
+            if (progressMap.remove(key) != null) {
+                glowView?.progress = progressMap.values.lastOrNull()
+            }
         }
     }
 
-    /** Pré-visualização manual, sem criar nem suprimir uma notificação. */
+    private val endPreview = Runnable {
+        previewing = false
+        glowView?.showFullLook = false
+        updateVisibility()
+    }
+
+    private fun showPreview(durationMs: Long) {
+        previewing = true
+        updateVisibility()
+        mainHandler.removeCallbacks(endPreview)
+        mainHandler.postDelayed(endPreview, durationMs)
+    }
+
+    /**
+     * Mostra por instantes o aspeto de [s] na barra verdadeira, sem gravar nada.
+     *
+     * Em repouso apagado a barra quase não se vê, por isso aparece com cor, a não
+     * ser que [showIdle] indique que é o próprio repouso que está a ser ajustado.
+     */
+    fun previewSettings(s: GlowSettings, showIdle: Boolean) {
+        mainHandler.post {
+            val view = glowView ?: return@post
+            view.showFullLook = !showIdle
+            view.applySettings(s)
+            runCatching { wm.updateViewLayout(view, buildVisualParams(s)) }
+                .onFailure { Log.w(TAG, "Não foi possível pré-visualizar", it) }
+            showPreview(LOOK_PREVIEW_MS)
+        }
+    }
+
+    /**
+     * Pré-visualização manual, sem criar nem suprimir uma notificação. Como é
+     * pedida a partir das definições, onde a barra está escondida, mostra-a
+     * apenas durante o flash.
+     */
     fun previewNotification(color: Int?) {
-        mainHandler.post { glowView?.flash(color) }
+        mainHandler.post {
+            showPreview(FLASH_PREVIEW_MS)
+            glowView?.flash(color)
+        }
     }
 
     fun onPrivateNotification(color: Int?, pkg: String) {
@@ -572,19 +668,17 @@ class GlowController(
         if (isPackageCurrentlyForeground(pkg)) return
 
         val now = System.currentTimeMillis()
+        // Sem outros avisos por resolver, o histórico anterior é irrelevante.
+        if (pending.isEmpty()) lastUsageQueryAt = now
         pendingTimeouts.remove(pkg)?.let { mainHandler.removeCallbacks(it) }
         timeoutStates.remove(pkg)
         pending.remove(pkg)
         pending[pkg] = PendingAlert(color = color, receivedAt = now)
         rulesRepo.upsertPending(pkg, now, color)
 
-        if (lastUsageQueryAt == 0L) {
-            lastUsageQueryAt = max(0L, now - USAGE_QUERY_OVERLAP_MS)
-        }
-
         schedulePendingTimeout(pkg, s)
         pushPending()
-        if (!foregroundFromAccessibility) startPolling()
+        startPolling()
     }
 
     /**
@@ -612,6 +706,7 @@ class GlowController(
             if (lock.isHeld) lock.release()
             // acquire(timeout) liberta-se sozinho, evitando ficar preso.
             lock.acquire(s.wakeScreenSec.coerceIn(2, 30) * 1000L)
+            wokenByAlertAt = SystemClock.elapsedRealtime()
         }.onFailure { Log.w(TAG, "Não foi possível acordar o ecrã", it) }
     }
 
@@ -640,7 +735,7 @@ class GlowController(
                 }
             pendingLoaded = true
             pending.values.minOfOrNull { it.receivedAt }?.let {
-                lastUsageQueryAt = max(0L, it - USAGE_QUERY_OVERLAP_MS)
+                lastUsageQueryAt = it
             }
         }
 
@@ -678,8 +773,9 @@ class GlowController(
         val state = TimeoutState(alert.receivedAt, remaining)
         timeoutStates[pkg] = state
 
-        // Ecrã apagado: fica em pausa e só retoma quando o ecrã ligar.
-        if (!screenOn) return
+        // Ecrã apagado, ou aceso apenas por nós: fica em pausa e só retoma
+        // quando o utilizador ligar ou desbloquear o telefone.
+        if (!screenOn || wokenByAlertAt > 0L) return
 
         if (remaining <= 0L) {
             removePendingInternal(pkg)
@@ -768,17 +864,26 @@ class GlowController(
         ) == AppOpsManager.MODE_ALLOWED
     }
 
+    /**
+     * Em caso de dúvida devolve false: um aviso a mais limpa-se com um toque,
+     * mas um aviso a menos perde-se, porque a notificação já foi suprimida.
+     *
+     * No modo clássico o histórico é sempre consultado de novo. Guardar o último
+     * resultado faria a app continuar "aberta" muito depois de ter sido fechada.
+     */
     private fun isPackageCurrentlyForeground(pkg: String): Boolean {
-        if (currentForegroundPackage == pkg) return true
-        if (foregroundFromAccessibility || !hasUsageAccess()) return false
+        if (!screenOn || isKeyguardLocked()) return false
+        if (foregroundFromAccessibility) return currentForegroundPackage == pkg
+        if (!hasUsageAccess()) return false
 
         val now = System.currentTimeMillis()
-        val latest = foregroundEvents(max(0L, now - 6 * 60 * 60 * 1000L), now)
+        return foregroundEvents(max(0L, now - 6 * 60 * 60 * 1000L), now)
             .maxByOrNull { it.timestamp }
-            ?.pkg
-        currentForegroundPackage = latest
-        return latest == pkg
+            ?.pkg == pkg
     }
+
+    private fun isKeyguardLocked(): Boolean =
+        context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
     private fun foregroundEvents(from: Long, to: Long): List<ForegroundEvent> {
         val usm = context.getSystemService(UsageStatsManager::class.java) ?: return emptyList()
@@ -800,38 +905,43 @@ class GlowController(
     private val pollRunnable = object : Runnable {
         override fun run() {
             pollScheduled = false
-            if (pending.isEmpty()) return
+            if (pending.isEmpty() || !screenOn) return
 
-            if (hasUsageAccess()) {
+            val usageAccess = hasUsageAccess()
+            if (usageAccess) {
                 val now = System.currentTimeMillis()
-                val oldestPending = pending.values.minOfOrNull { it.receivedAt } ?: now
-                val from = max(
-                    0L,
-                    minOf(lastUsageQueryAt.takeIf { it > 0L } ?: oldestPending, oldestPending) -
-                        USAGE_QUERY_OVERLAP_MS
-                )
+                // Só o que aconteceu desde a última leitura (com uma pequena
+                // sobreposição). O que é anterior já foi analisado.
+                val from = max(0L, lastUsageQueryAt - USAGE_QUERY_OVERLAP_MS)
+                var changed = false
 
                 foregroundEvents(from, now).forEach { event ->
-                    currentForegroundPackage = event.pkg
                     val alert = pending[event.pkg]
                     // Só limpa se a app tiver passado para primeiro plano DEPOIS
                     // desta notificação; eventos antigos não podem apagar avisos novos.
                     if (alert != null && event.timestamp >= alert.receivedAt) {
                         removePendingInternal(event.pkg, push = false)
+                        changed = true
                     }
                 }
                 lastUsageQueryAt = now
-                pushPending()
+                if (changed) pushPending()
             }
 
-            if (pending.isNotEmpty()) startPolling()
+            startPolling(if (usageAccess) USAGE_POLL_MS else USAGE_ACCESS_CHECK_MS)
         }
     }
 
-    private fun startPolling() {
-        if (pollScheduled || pending.isEmpty()) return
+    /** Com o ecrã apagado ninguém abre apps: a sondagem para e retoma ao ligar. */
+    private fun startPolling(delayMs: Long = USAGE_POLL_MS) {
+        if (foregroundFromAccessibility || pollScheduled || pending.isEmpty() || !screenOn) return
         pollScheduled = true
-        mainHandler.postDelayed(pollRunnable, USAGE_POLL_MS)
+        mainHandler.postDelayed(pollRunnable, delayMs)
+    }
+
+    private fun stopPolling() {
+        mainHandler.removeCallbacks(pollRunnable)
+        pollScheduled = false
     }
 
     // -------------------------------------------------------- toque para abrir
@@ -843,7 +953,7 @@ class GlowController(
     private fun updateTouchOverlay() {
         val s = settings
         val shouldShow = s != null && s.tapToOpen && pending.isNotEmpty() &&
-            screenOn && !hiddenTemp && !hiddenFullscreen &&
+            screenOn && !hiddenTemp && !hiddenBySettings && !hiddenFullscreen &&
             glowView?.visibility == View.VISIBLE && active === this
 
         if (!shouldShow || s == null) {

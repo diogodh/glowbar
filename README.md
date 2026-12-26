@@ -1,4 +1,4 @@
-# Glowbar 1.2.0 (clone pessoal)
+# Glowbar 1.2.4 (clone pessoal)
 
 Overlay luminoso persistente para Android — barra numa margem do ecrã ou anel
 em redor da câmara frontal — com animações Flow/Pulse/Breathe, indicador de
@@ -11,7 +11,7 @@ Tudo desbloqueado, sem versão Premium.
 1. Cria um repositório no GitHub e envia o conteúdo desta pasta `Glowbar`.
 2. Abre **Actions → Build Glowbar APK → Run workflow**.
 3. Quando terminar, abre a execução e descarrega o artefacto
-   **Glowbar-1.2.0-debug**.
+   **Glowbar-debug-apk**.
 4. Dentro do artefacto está `app-debug.apk`, pronto para instalar.
 
 O workflow instala JDK 17, Android SDK 35 e Gradle 8.7, executa `lintDebug`,
@@ -82,7 +82,9 @@ Limites honestos desta funcionalidade:
 - **O som e a vibração já dispararam** quando a app recebe o evento; não é
   possível intercetá-los. Para silêncio total, define as notificações dessas
   apps como silenciosas em Definições → Apps → [app] → Notificações.
-- Pode haver um piscar de milissegundos do pop-up antes do cancelamento.
+- **O pop-up pode mostrar o conteúdo** durante um ou dois segundos: o Android
+  exibe-o antes de avisar a Glowbar. Para o evitar, usa **Desligar pop-up** em
+  cada app privada.
 - Notificações **persistentes/não-dispensáveis** não podem ser canceladas.
 - A supressão só atua com a Glowbar **ligada**; caso contrário ficarias sem
   notificação e sem sinal luminoso.
@@ -92,7 +94,7 @@ Limites honestos desta funcionalidade:
   no topo pode apanhar o gesto de puxar o painel de notificações. Se te
   incomodar, desliga "Tocar na barra abre a app" ou usa outra margem.
 - A notificação suprimida **perde-se** — não fica no histórico do sistema. A app
-  guarda apenas o nome do pacote e a hora, para saberes que app te procurou;
+  guarda apenas o nome do pacote, a hora e o canal, para saberes que app te procurou;
   o conteúdo nunca é lido nem guardado.
 
 ## Modo sem notificações (acessibilidade)
@@ -198,8 +200,6 @@ nesse estado a app praticamente não usa CPU até chegar uma notificação.
   (API 30+); nalguns launchers/jogos o comportamento pode variar.
 - **Deteção do cutout** usa o primeiro `boundingRect` do DisplayCutout; ajusta com
   as escalas/offsets se o anel não ficar perfeito no teu modelo.
-- O animador corre continuamente enquanto a barra está visível; para poupar bateria
-  com o modo "Nenhuma", uma otimização futura seria pausar o ValueAnimator.
 - Em alguns OEM (Xiaomi/Huawei), o autostart após reboot pode exigir permitir
   "arranque automático" nas definições do sistema.
 

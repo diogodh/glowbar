@@ -13,7 +13,7 @@ import pt.diogo.glowbar.overlay.GlowController
 
 /**
  * O conteúdo das notificações não é lido, guardado nem partilhado. Das apps
- * privadas regista-se apenas o nome do pacote e a hora.
+ * privadas regista-se apenas o nome do pacote, a hora e o nome do canal.
  */
 class GlowNotificationListener : NotificationListenerService() {
 
@@ -27,13 +27,14 @@ class GlowNotificationListener : NotificationListenerService() {
     private lateinit var rules: AppRulesRepository
     private val lastPrivateSignalAt = LinkedHashMap<String, Long>()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val filter = SignalFilter()
 
     override fun onCreate() {
         super.onCreate()
         rules = AppRulesRepository(this)
     }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification) {
+    override fun onNotificationPosted(sbn: StatusBarNotification, rankingMap: RankingMap?) {
         if (sbn.packageName == packageName) return
 
         // Só se suprime com um overlay realmente ativo; caso contrário o
@@ -42,8 +43,13 @@ class GlowNotificationListener : NotificationListenerService() {
         val isGroupSummary =
             (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
 
+        val ranking = Ranking()
+        val ranked = rankingMap?.getRanking(sbn.key, ranking) == true
+        val verdict = filter.classify(sbn, if (ranked) ranking.importance else null)
+
         if (rules.isPrivate(sbn.packageName)) {
-            handlePrivateNotification(glow, sbn)
+            val channel = if (ranked) ranking.channel?.name?.toString() else null
+            handlePrivateNotification(glow, sbn, verdict, channel)
             return
         }
 
@@ -54,15 +60,25 @@ class GlowNotificationListener : NotificationListenerService() {
         if (max > 0 && !indeterminate) {
             val prog = extras.getInt(Notification.EXTRA_PROGRESS, 0).toFloat() / max
             glow.onNotificationEvent(sbn.key, prog.coerceIn(0f, 1f))
-        } else if (!sbn.isOngoing && !isGroupSummary) {
-            glow.onNotificationEvent(sbn.key, null)
+        } else {
+            // Muitas apps terminam substituindo a notificação de progresso por
+            // uma normal ("Concluído"), sem nunca chegarem aos 100%.
+            if (!indeterminate) glow.onNotificationGone(sbn.key)
+            if (!sbn.isOngoing && !isGroupSummary && verdict == SignalFilter.Verdict.NEW) {
+                filter.markSignalled(sbn)
+                glow.onNotificationEvent(sbn.key, null)
+            }
         }
     }
 
     private fun handlePrivateNotification(
         glow: GlowController,
-        sbn: StatusBarNotification
+        sbn: StatusBarNotification,
+        verdict: SignalFilter.Verdict,
+        channel: String?
     ) {
+        if (verdict == SignalFilter.Verdict.MINIMIZED) return
+
         if (!glow.canSafelySuppressPrivateNotification()) {
             Log.w(
                 TAG,
@@ -82,6 +98,10 @@ class GlowNotificationListener : NotificationListenerService() {
         // original ainda visível.
         if (!cancelWithVerification(sbn)) return
 
+        // Resumos, repetições e sincronizações escondem-se, mas não são novidade.
+        if (verdict != SignalFilter.Verdict.NEW) return
+        filter.markSignalled(sbn)
+
         // Summary e child podem chegar quase em simultâneo. Tenta cancelar
         // ambos, mas agrega o sinal por pacote durante uma janela curta.
         val now = SystemClock.elapsedRealtime()
@@ -90,7 +110,7 @@ class GlowNotificationListener : NotificationListenerService() {
             lastPrivateSignalAt[sbn.packageName] = now
             pruneDedupMap()
             glow.onPrivateNotification(rules.colorFor(sbn.packageName), sbn.packageName)
-            rules.logEvent(sbn.packageName)
+            rules.logEvent(sbn.packageName, channel)
         }
     }
 

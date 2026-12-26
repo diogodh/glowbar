@@ -5,17 +5,21 @@ import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -25,7 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,8 +57,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import pt.diogo.glowbar.overlay.GlowAccessibilityService
 import pt.diogo.glowbar.overlay.GlowOverlayService
 import pt.diogo.glowbar.overlay.GlowController
@@ -67,18 +69,10 @@ class MainActivity : ComponentActivity() {
 
         val repo = SettingsRepository(this)
 
-        // A interface da Glowbar usa edge-to-edge, mas o conteúdo
-        // é protegido das system bars através de systemBarsPadding().
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-
-        // Ícones brancos na status bar e na navigation bar.
-        WindowInsetsControllerCompat(
-            window,
-            window.decorView
-        ).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
+        // Barras do sistema transparentes, com ícones claros ou escuros
+        // conforme o tema. O fundo é pintado pela Surface.
+        val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
 
         setContent {
             val refreshKey = resumeVersion.intValue
@@ -90,29 +84,29 @@ class MainActivity : ComponentActivity() {
                     lightColorScheme()
                 }
             ) {
-                Surface(
-                    Modifier
-                        .fillMaxSize()
-                        .systemBarsPadding()
-                ) {
-                    var showPrivate by remember {
-                        mutableStateOf(false)
-                    }
+                // A Surface ocupa o ecrã todo, para pintar também por trás das
+                // barras do sistema; só o conteúdo é que se afasta delas.
+                Surface(Modifier.fillMaxSize()) {
+                    Box(Modifier.safeDrawingPadding()) {
+                        var showPrivate by remember {
+                            mutableStateOf(false)
+                        }
 
-                    if (showPrivate) {
-                        PrivateAppsScreen(
-                            onBack = {
-                                showPrivate = false
-                            }
-                        )
-                    } else {
-                        SettingsScreen(
-                            repo = repo,
-                            refreshKey = refreshKey,
-                            onOpenPrivateApps = {
-                                showPrivate = true
-                            }
-                        )
+                        if (showPrivate) {
+                            PrivateAppsScreen(
+                                onBack = {
+                                    showPrivate = false
+                                }
+                            )
+                        } else {
+                            SettingsScreen(
+                                repo = repo,
+                                refreshKey = refreshKey,
+                                onOpenPrivateApps = {
+                                    showPrivate = true
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -126,7 +120,7 @@ class MainActivity : ComponentActivity() {
 
         // A Glowbar não deve aparecer por cima da própria interface
         // de definições da Glowbar.
-        GlowController.active?.hideTemporarily(true)
+        GlowController.active?.setHiddenBySettings(true)
 
         resumeVersion.intValue++
     }
@@ -135,7 +129,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
 
         // Quando saímos das definições, volta a mostrar a Glowbar.
-        GlowController.active?.hideTemporarily(false)
+        GlowController.active?.setHiddenBySettings(false)
     }
 
     private fun reconcileRunningMode() {
@@ -217,7 +211,22 @@ fun SettingsScreen(
         startClassicOrRequestOverlay()
     }
 
+    /** Atualiza o ecrã e a barra verdadeira durante o arrasto, sem gravar. */
+    fun drag(new: GlowSettings) {
+        // Um movimento pequeno pode não chegar a mudar o valor arredondado.
+        if (new == s) return
+        GlowController.active?.previewSettings(new, showIdle = new.changesIdleOf(s))
+        s = new
+    }
+
     fun apply(new: GlowSettings) {
+        // Enquanto as definições estão abertas a barra está escondida; ao mudar
+        // o aspeto, aparece por instantes para se ver o resultado.
+        val saved = repo.load()
+        if (new.enabled && new.changesLookOf(saved)) {
+            GlowController.active?.previewSettings(new, showIdle = new.changesIdleOf(saved))
+        }
+
         val wasEnabled = s.enabled
         val wasAccessibilityMode = s.accessibilityMode
 
@@ -328,7 +337,7 @@ fun SettingsScreen(
             Slider(
                 value = s.widthDp.toFloat(),
                 onValueChange = {
-                    s = s.copy(widthDp = it.toInt())
+                    drag(s.copy(widthDp = it.toInt()))
                 },
                 onValueChangeFinished = {
                     apply(s)
@@ -341,7 +350,7 @@ fun SettingsScreen(
             Slider(
                 value = s.thicknessDp.toFloat(),
                 onValueChange = {
-                    s = s.copy(thicknessDp = it.toInt())
+                    drag(s.copy(thicknessDp = it.toInt()))
                 },
                 onValueChangeFinished = {
                     apply(s)
@@ -372,7 +381,7 @@ fun SettingsScreen(
             Slider(
                 value = s.strokeDp.toFloat(),
                 onValueChange = {
-                    s = s.copy(strokeDp = it.toInt())
+                    drag(s.copy(strokeDp = it.toInt()))
                 },
                 onValueChangeFinished = {
                     apply(s)
@@ -389,7 +398,7 @@ fun SettingsScreen(
             Slider(
                 value = s.hScale,
                 onValueChange = {
-                    s = s.copy(hScale = it)
+                    drag(s.copy(hScale = it))
                 },
                 onValueChangeFinished = {
                     apply(s)
@@ -406,7 +415,7 @@ fun SettingsScreen(
             Slider(
                 value = s.vScale,
                 onValueChange = {
-                    s = s.copy(vScale = it)
+                    drag(s.copy(vScale = it))
                 },
                 onValueChangeFinished = {
                     apply(s)
@@ -535,7 +544,7 @@ fun SettingsScreen(
             Slider(
                 value = s.idleAlphaPct.toFloat(),
                 onValueChange = {
-                    s = s.copy(idleAlphaPct = it.toInt())
+                    drag(s.copy(idleAlphaPct = it.toInt()))
                 },
                 onValueChangeFinished = {
                     apply(s)

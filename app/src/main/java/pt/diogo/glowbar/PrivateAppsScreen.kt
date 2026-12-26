@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -58,6 +59,16 @@ private suspend fun loadApps(context: Context): List<AppInfo> = withContext(Disp
         .filter { it.pkg != context.packageName }
         .distinctBy { it.pkg }
         .sortedBy { it.label.lowercase(Locale.getDefault()) }
+}
+
+/** Abre as definições de notificações da app indicada; só o utilizador as pode mudar. */
+private fun openNotificationSettings(context: Context, pkg: String) {
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
+        )
+    }
 }
 
 @Composable
@@ -138,6 +149,18 @@ fun PrivateAppsScreen(onBack: () -> Unit) {
             )
         }
 
+        Spacer(Modifier.height(8.dp))
+        Card {
+            Text(
+                "Para o conteúdo não aparecer: o Android mostra o pop-up antes de " +
+                    "avisar a Glowbar. Em cada app ativa, toca em \"Desligar pop-up\" " +
+                    "e desliga lá o pop-up e o ecrã de bloqueio. Não desligues as " +
+                    "notificações, senão a Glowbar também deixa de as receber.",
+                Modifier.padding(12.dp),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
         Spacer(Modifier.height(16.dp))
         OutlinedTextField(
             value = filter,
@@ -160,6 +183,12 @@ fun PrivateAppsScreen(onBack: () -> Unit) {
                     Column(Modifier.weight(1f)) {
                         Text(app.label, style = MaterialTheme.typography.bodyLarge)
                         Text(app.pkg, style = MaterialTheme.typography.bodySmall)
+                        if (isOn) {
+                            TextButton(
+                                onClick = { openNotificationSettings(context, app.pkg) },
+                                contentPadding = PaddingValues(0.dp)
+                            ) { Text("Desligar pop-up") }
+                        }
                     }
 
                     if (isOn) {
@@ -263,7 +292,7 @@ private fun RecentEvents(
     Text("Avisos recebidos", style = MaterialTheme.typography.titleSmall)
     Spacer(Modifier.height(4.dp))
     Text(
-        "Apenas a aplicação e a hora. O conteúdo das notificações nunca é " +
+        "Apenas a aplicação, o tipo de aviso e a hora. O conteúdo das notificações nunca é " +
             "lido nem guardado.",
         style = MaterialTheme.typography.bodySmall
     )
@@ -274,7 +303,7 @@ private fun RecentEvents(
         return
     }
 
-    events.forEach { (pkg, ts) ->
+    events.forEach { (pkg, ts, channel) ->
         val label = apps.firstOrNull { it.pkg == pkg }?.label ?: pkg
         Row(
             Modifier
@@ -282,7 +311,12 @@ private fun RecentEvents(
                 .padding(vertical = 3.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.bodyMedium)
+                if (channel != null) {
+                    Text(channel, style = MaterialTheme.typography.bodySmall)
+                }
+            }
             Text(fmt.format(Date(ts)), style = MaterialTheme.typography.bodySmall)
         }
     }
