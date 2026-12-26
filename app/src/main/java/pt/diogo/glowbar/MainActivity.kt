@@ -213,6 +213,8 @@ fun SettingsScreen(
 
     /** Atualiza o ecrã e a barra verdadeira durante o arrasto, sem gravar. */
     fun drag(new: GlowSettings) {
+        // Um movimento pequeno pode não chegar a mudar o valor arredondado.
+        if (new == s) return
         GlowController.active?.previewSettings(new, showIdle = new.changesIdleOf(s))
         s = new
     }
