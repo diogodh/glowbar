@@ -1,4 +1,4 @@
-# Glowbar 1.2.2 (clone pessoal)
+# Glowbar 1.2.3 (clone pessoal)
 
 Overlay luminoso persistente para Android — barra numa margem do ecrã ou anel
 em redor da câmara frontal — com animações Flow/Pulse/Breathe, indicador de
@@ -82,7 +82,9 @@ Limites honestos desta funcionalidade:
 - **O som e a vibração já dispararam** quando a app recebe o evento; não é
   possível intercetá-los. Para silêncio total, define as notificações dessas
   apps como silenciosas em Definições → Apps → [app] → Notificações.
-- Pode haver um piscar de milissegundos do pop-up antes do cancelamento.
+- **O pop-up pode mostrar o conteúdo** durante um ou dois segundos: o Android
+  exibe-o antes de avisar a Glowbar. Para o evitar, usa **Desligar pop-up** em
+  cada app privada.
 - Notificações **persistentes/não-dispensáveis** não podem ser canceladas.
 - A supressão só atua com a Glowbar **ligada**; caso contrário ficarias sem
   notificação e sem sinal luminoso.
@@ -92,7 +94,7 @@ Limites honestos desta funcionalidade:
   no topo pode apanhar o gesto de puxar o painel de notificações. Se te
   incomodar, desliga "Tocar na barra abre a app" ou usa outra margem.
 - A notificação suprimida **perde-se** — não fica no histórico do sistema. A app
-  guarda apenas o nome do pacote e a hora, para saberes que app te procurou;
+  guarda apenas o nome do pacote, a hora e o canal, para saberes que app te procurou;
   o conteúdo nunca é lido nem guardado.
 
 ## Modo sem notificações (acessibilidade)

@@ -10,7 +10,7 @@ import org.json.JSONObject
  * Uma app marcada como "privada" tem a notificação removida do sistema logo
  * após chegar; o utilizador só recebe o sinal luminoso da Glowbar.
  *
- * Do evento guarda-se apenas o nome do pacote e a hora — nunca o título,
+ * Do evento guarda-se apenas o pacote, a hora e o canal — nunca o título,
  * o texto ou qualquer conteúdo da notificação.
  */
 class AppRulesRepository(context: Context) {
@@ -20,6 +20,8 @@ class AppRulesRepository(context: Context) {
         val receivedAt: Long,
         val color: Int?
     )
+
+    data class RecentEvent(val pkg: String, val at: Long, val channel: String?)
 
     private val prefs = context.getSharedPreferences("glowbar_rules", Context.MODE_PRIVATE)
 
@@ -73,25 +75,32 @@ class AppRulesRepository(context: Context) {
 
     // ----------------------------------------------------- registo sem conteúdo
 
-    /** Guarda apenas pacote + timestamp. Nenhum conteúdo de notificação é lido. */
-    fun logEvent(pkg: String) {
+    /**
+     * Guarda apenas pacote, hora e nome do canal (o tipo de notificação definido
+     * pela app). Nenhum conteúdo de notificação é lido.
+     */
+    fun logEvent(pkg: String, channel: String? = null) {
         synchronized(lock) {
             val raw = prefs.getString("events", "") ?: ""
+            // ';' e ',' são os separadores do registo.
+            val safeChannel = channel.orEmpty().replace(Regex("[;,]"), " ").trim().take(40)
             val entries = raw.split(';').filter { it.isNotBlank() }.toMutableList()
-            entries.add(0, pkg + "," + System.currentTimeMillis())
+            entries.add(0, pkg + "," + System.currentTimeMillis() + "," + safeChannel)
             while (entries.size > MAX_EVENTS) entries.removeAt(entries.size - 1)
             prefs.edit().putString("events", entries.joinToString(";")).apply()
         }
     }
 
-    fun recentEvents(): List<Pair<String, Long>> {
+    fun recentEvents(): List<RecentEvent> {
         val raw = prefs.getString("events", "") ?: ""
         return raw.split(';')
             .filter { it.isNotBlank() }
             .mapNotNull {
                 val parts = it.split(',')
                 val ts = parts.getOrNull(1)?.toLongOrNull()
-                if (parts.size == 2 && ts != null) parts[0] to ts else null
+                // Registos anteriores à 1.2.3 não têm canal.
+                if (ts == null) null
+                else RecentEvent(parts[0], ts, parts.getOrNull(2)?.takeIf { c -> c.isNotBlank() })
             }
     }
 

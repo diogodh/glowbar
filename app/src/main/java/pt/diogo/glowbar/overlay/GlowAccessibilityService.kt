@@ -1,6 +1,7 @@
 package pt.diogo.glowbar.overlay
 
 import android.accessibilityservice.AccessibilityService
+import android.provider.Settings
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import pt.diogo.glowbar.SettingsRepository
@@ -58,7 +59,22 @@ class GlowAccessibilityService : AccessibilityService() {
         if (!currentSettings.enabled || !currentSettings.accessibilityMode) return
         if (GlowController.active !== c) return
         val pkg = e.packageName?.toString() ?: return
+        if (isTransientWindow(pkg)) return
         c.onForegroundApp(pkg)
+    }
+
+    /**
+     * O teclado, os pop-ups e o painel de notificações aparecem por cima da app,
+     * mas ela continua aberta. Contá-los como app em primeiro plano criaria
+     * avisos de uma conversa que o utilizador está a ver.
+     */
+    private fun isTransientWindow(pkg: String): Boolean {
+        if (pkg == "com.android.systemui") return true
+        val keyboard = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.DEFAULT_INPUT_METHOD
+        )?.substringBefore('/')
+        return pkg == keyboard
     }
 
     override fun onInterrupt() = Unit
